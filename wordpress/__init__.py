@@ -1,1 +1,1 @@
-from .wordpress import Connect
+from .wordpress import APINotFoundError, AuthenticationError, Connect
