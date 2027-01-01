@@ -14,18 +14,19 @@ classifiers = [
 ]
 
 dependencies = [
-    "requests"
+    "requests>=2.25"
 ]
 
-version = "1.3"
-
-[tool.setuptools_scm]
+version = "2.0"
 
 [project.urls]
 "Homepage" = "https://github.com/AnkushRozra/wordpress"
 "Bug Tracker" = "https://github.com/AnkushRozra/wordpress/issues"
+"Changelog" = "https://github.com/AnkushRozra/wordpress/blob/main/CHANGELOG.md"
 
+[tool.setuptools]
+packages = ["wordpress"]
 
 [build-system]
-requires = ["setuptools","setuptools_scm[toml]>=6.2"]
+requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"

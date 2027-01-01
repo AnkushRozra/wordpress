@@ -1,111 +1,104 @@
+import warnings
+from urllib.parse import urlsplit
+
 import requests
-import logging
 
-# Configure logging
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
+from .base import (
+    APINotFoundError,
+    AuthenticationError,
+    Deleted,
+    Paged,
+    Revised,
+    SiteUnreachableError,
+    WordPressError,
+    WPBase,
+    _build_url,
+    open_upload,
+)
+from .resources import PARTS, Content
 
-
-class AuthenticationError(Exception):
-    """WordPress answered, but did not accept the login."""
-
-
-class APINotFoundError(Exception):
-    """No WordPress REST API was found at the site URL."""
-
-
-def _build_url(base_url, endpoint, plain_permalinks=False):
-    """Returns the full URL for an endpoint such as /wp-json/wp/v2/pages.
-
-    /wp-json only works when the site uses pretty permalinks and the web server
-    rewrites URLs. index.php?rest_route= works without either.
-    """
-    if plain_permalinks:
-        return f"{base_url}/index.php?rest_route={endpoint[len('/wp-json'):]}"
-    return f"{base_url}{endpoint}"
-
-
-class WPBase:
-    def __init__(self, site_url, auth, plain_permalinks=False):
-        self.base_url = site_url.rstrip("/")
-        self.auth = auth
-        self.plain_permalinks = plain_permalinks
-
-    def _make_request(self, method, endpoint, data=None, files=None, headers=None, params=None):
-        url = _build_url(self.base_url, endpoint, self.plain_permalinks)
-        try:
-            response = requests.request(
-                method, url, json=data, files=files, headers=headers, params=params, auth=self.auth
-            )
-            if response.status_code in [200, 201]:
-                return response.json()
-            logging.error(f"Request failed: {response.status_code}, {response.text}")
-            return None
-        except Exception as e:
-            logging.exception(f"Error during request to {url}: {e}")
-            return None
+__all__ = [
+    "APINotFoundError",
+    "AuthenticationError",
+    "Category",
+    "Comment",
+    "Connect",
+    "Media",
+    "Page",
+    "Post",
+    "SiteUnreachableError",
+    "User",
+    "WPBase",
+    "WordPressError",
+]
 
 
-class Page(WPBase):
-    def fetch_all(self):
-        """Fetches all pages."""
-        return self._make_request("GET", "/wp-json/wp/v2/pages")
+class Page(Paged, Revised):
+    path = "/wp-json/wp/v2/pages"
 
-    def create(self, title, content, status="publish"):
-        """Creates a new page."""
-        data = {"title": title, "content": content, "status": status}
-        return self._make_request("POST", "/wp-json/wp/v2/pages", data=data)
+    def create(self, title, content, status="publish", **fields):
+        """Creates a page. Other fields such as parent, slug and template work too."""
+        data = {"title": title, "content": content, "status": status, **fields}
+        return self._make_request("POST", self.path, data=data)
 
-    def delete(self, page_id):
-        """Deletes a page by ID."""
-        return self._make_request("DELETE", f"/wp-json/wp/v2/pages/{page_id}")
+    def update(self, page_id, **fields):
+        """Changes only the fields you pass, such as title or content."""
+        return self._make_request("POST", self._item(page_id), data=fields)
 
-    def fetch(self, page_id):
+    def delete(self, page_id, force=False):
+        """Moves a page to the trash, or deletes it permanently with force=True."""
+        return self._make_request("DELETE", self._item(page_id), params={"force": True} if force else None)
+
+    def fetch(self, page_id, **options):
         """Fetches a specific page by ID."""
-        return self._make_request("GET", f"/wp-json/wp/v2/pages/{page_id}")
+        return self._make_request("GET", self._item(page_id), params=options)
 
     # Names used before 1.2
-    fetch_all_pages = fetch_all
+    fetch_all_pages = Paged.fetch_all
     fetch_page = fetch
     create_page = create
     delete_page = delete
 
 
-class Post(WPBase):
-    def fetch_all(self):
-        """Fetches all posts."""
-        return self._make_request("GET", "/wp-json/wp/v2/posts")
+class Post(Paged, Revised):
+    path = "/wp-json/wp/v2/posts"
 
-    def create(self, title, content, status="publish"):
-        """Creates a new post."""
-        data = {"title": title, "content": content, "status": status}
-        return self._make_request("POST", "/wp-json/wp/v2/posts", data=data)
+    def create(self, title, content, status="publish", **fields):
+        """Creates a post. Other fields such as categories, tags and featured_media work too."""
+        data = {"title": title, "content": content, "status": status, **fields}
+        return self._make_request("POST", self.path, data=data)
 
-    def delete(self, post_id):
-        """Deletes a post by ID."""
-        return self._make_request("DELETE", f"/wp-json/wp/v2/posts/{post_id}")
+    def update(self, post_id, **fields):
+        """Changes only the fields you pass, such as title or content."""
+        return self._make_request("POST", self._item(post_id), data=fields)
 
-    def fetch(self, post_id):
+    def delete(self, post_id, force=False):
+        """Moves a post to the trash, or deletes it permanently with force=True."""
+        return self._make_request("DELETE", self._item(post_id), params={"force": True} if force else None)
+
+    def fetch(self, post_id, **options):
         """Fetches a specific post by ID."""
-        return self._make_request("GET", f"/wp-json/wp/v2/posts/{post_id}")
+        return self._make_request("GET", self._item(post_id), params=options)
 
     # Names used before 1.2
-    fetch_all_posts = fetch_all
+    fetch_all_posts = Paged.fetch_all
     fetch_post = fetch
     create_post = create
     delete_post = delete
 
 
-class Media(WPBase):
-    def fetch_all(self):
-        """Fetches all media items."""
-        return self._make_request("GET", "/wp-json/wp/v2/media")
+class Media(Paged):
+    path = "/wp-json/wp/v2/media"
 
-    def upload(self, file_path):
-        """Uploads media to WordPress."""
-        headers = {"Content-Disposition": f"attachment; filename={file_path}"}
-        with open(file_path, "rb") as file:
-            files = {"file": file}
-            return self._make_request("POST", "/wp-json/wp/v2/media", files=files, headers=headers)
+    def upload(self, file_path, **fields):
+        """Uploads a file. Fields such as title, alt_text, caption and post work too."""
+        name, file = open_upload(file_path)
+        with file:
+            return self._make_request("POST", self.path, data=fields, files={"file": (name, file)})
+
+    def update(self, media_id, **fields):
+        """Changes only the fields you pass, such as alt_text."""
+        return self._make_request("POST", self._item(media_id), data=fields)
 
     def delete(self, media_id, force=False):
         """Deletes a media item by ID.
@@ -113,57 +106,57 @@ class Media(WPBase):
         Most sites have no trash for media and refuse this unless force=True,
         which deletes the file permanently.
         """
-        params = {"force": "true"} if force else None
-        return self._make_request("DELETE", f"/wp-json/wp/v2/media/{media_id}", params=params)
+        return self._make_request("DELETE", self._item(media_id), params={"force": True} if force else None)
 
-    def fetch(self, media_id):
+    def fetch(self, media_id, **options):
         """Fetches a specific media item by ID."""
-        return self._make_request("GET", f"/wp-json/wp/v2/media/{media_id}")
+        return self._make_request("GET", self._item(media_id), params=options)
 
     # Names used before 1.2
-    fetch_all_media = fetch_all
+    fetch_all_media = Paged.fetch_all
     fetch_media = fetch
     upload_media = upload
     delete_media = delete
 
 
-class Category(WPBase):
-    def fetch_all(self):
-        """Fetches all categories."""
-        return self._make_request("GET", "/wp-json/wp/v2/categories")
+class Category(Paged, Deleted):
+    path = "/wp-json/wp/v2/categories"
 
-    def create(self, name, description=""):
-        """Creates a new category."""
-        data = {"name": name, "description": description}
-        return self._make_request("POST", "/wp-json/wp/v2/categories", data=data)
+    def create(self, name, description="", **fields):
+        """Creates a category. Other fields: slug, parent, meta."""
+        data = {"name": name, "description": description, **fields}
+        return self._make_request("POST", self.path, data=data)
+
+    def update(self, category_id, **fields):
+        """Changes only the fields you pass, such as name."""
+        return self._make_request("POST", self._item(category_id), data=fields)
 
     def delete(self, category_id):
-        """Deletes a category by ID."""
-        # Categories have no trash, so WordPress requires force
-        return self._make_request(
-            "DELETE", f"/wp-json/wp/v2/categories/{category_id}", params={"force": "true"}
-        )
+        """Permanently deletes a category by ID. Categories have no trash."""
+        return self._delete(category_id, True)
 
-    def fetch(self, category_id):
+    def fetch(self, category_id, **options):
         """Fetches a specific category by ID."""
-        return self._make_request("GET", f"/wp-json/wp/v2/categories/{category_id}")
+        return self._make_request("GET", self._item(category_id), params=options)
 
     # Names used before 1.2
-    fetch_all_categories = fetch_all
+    fetch_all_categories = Paged.fetch_all
     fetch_category = fetch
     create_category = create
     delete_category = delete
 
 
-class User(WPBase):
-    def fetch_all(self):
-        """Fetches all users."""
-        return self._make_request("GET", "/wp-json/wp/v2/users")
+class User(Paged):
+    path = "/wp-json/wp/v2/users"
 
-    def create(self, username, email, password):
-        """Creates a new user."""
-        data = {"username": username, "email": email, "password": password}
-        return self._make_request("POST", "/wp-json/wp/v2/users", data=data)
+    def create(self, username, email, password, **fields):
+        """Creates a user. Other fields such as name and roles=["editor"] work too."""
+        data = {"username": username, "email": email, "password": password, **fields}
+        return self._make_request("POST", self.path, data=data)
+
+    def update(self, user_id, **fields):
+        """Changes only the fields you pass, such as name or roles."""
+        return self._make_request("POST", self._item(user_id), data=fields)
 
     def delete(self, user_id, reassign):
         """Permanently deletes a user by ID.
@@ -171,79 +164,160 @@ class User(WPBase):
         reassign is the ID of the user who takes over their posts. Pass False to
         delete the posts too.
         """
-        params = {"force": "true", "reassign": "false" if reassign is False else reassign}
-        return self._make_request("DELETE", f"/wp-json/wp/v2/users/{user_id}", params=params)
+        return self._make_request("DELETE", self._item(user_id), params={"force": True, "reassign": reassign})
 
-    def fetch(self, user_id):
+    def fetch(self, user_id, **options):
         """Fetches a specific user by ID."""
-        return self._make_request("GET", f"/wp-json/wp/v2/users/{user_id}")
+        return self._make_request("GET", self._item(user_id), params=options)
+
+    def fetch_me(self, **options):
+        """Fetches the user you are logged in as."""
+        return self.fetch("me", **options)
+
+    def update_me(self, **fields):
+        return self.update("me", **fields)
+
+    def delete_me(self, reassign):
+        """Permanently deletes the user you are logged in as. reassign works as in delete."""
+        return self.delete("me", reassign)
 
     # Names used before 1.2
-    fetch_all_users = fetch_all
+    fetch_all_users = Paged.fetch_all
     fetch_user = fetch
     create_user = create
     delete_user = delete
 
 
-class Comment(WPBase):
-    def fetch_all(self):
-        """Fetches all comments."""
-        return self._make_request("GET", "/wp-json/wp/v2/comments")
+class Comment(Paged):
+    path = "/wp-json/wp/v2/comments"
 
-    def create(self, post_id, content):
-        """Creates a new comment."""
-        data = {"post": post_id, "content": content}
-        return self._make_request("POST", "/wp-json/wp/v2/comments", data=data)
+    def create(self, post_id, content, **fields):
+        """Creates a comment. Other fields such as parent and author_name work too."""
+        return self._make_request("POST", self.path, data={"post": post_id, "content": content, **fields})
 
-    def delete(self, comment_id):
-        """Deletes a comment by ID."""
-        return self._make_request("DELETE", f"/wp-json/wp/v2/comments/{comment_id}")
+    def update(self, comment_id, **fields):
+        """Changes only the fields you pass, such as content or status="approved"."""
+        return self._make_request("POST", self._item(comment_id), data=fields)
 
-    def fetch(self, comment_id):
+    def delete(self, comment_id, force=False, **options):
+        """Moves a comment to the trash, or deletes it permanently with force=True."""
+        if force:
+            options["force"] = True
+        return self._make_request("DELETE", self._item(comment_id), params=options)
+
+    def fetch(self, comment_id, **options):
         """Fetches a specific comment by ID."""
-        return self._make_request("GET", f"/wp-json/wp/v2/comments/{comment_id}")
+        return self._make_request("GET", self._item(comment_id), params=options)
 
     # Names used before 1.2
-    fetch_all_comments = fetch_all
+    fetch_all_comments = Paged.fetch_all
     fetch_comment = fetch
     create_comment = create
     delete_comment = delete
 
 
+def _is_local(host):
+    return host in ("localhost", "127.0.0.1", "::1") or host.endswith((".localhost", ".local", ".test"))
+
+
 class Connect:
-    def __init__(self, site_url, username, password):
-        self.base_url = site_url.rstrip("/")
+    """A WordPress site.
+
+    username and password: use an application password, not your normal password.
+    timeout: seconds to wait for an answer.
+    raise_errors: raise WordPressError when a request fails, instead of logging it.
+    """
+
+    def __init__(self, site_url, username, password, timeout=30, raise_errors=False):
+        site_url = str(site_url).strip().rstrip("/")
+        self.base_url = site_url if "://" in site_url else f"https://{site_url}"
+        address = urlsplit(self.base_url)
+        if address.scheme == "http" and not _is_local(address.hostname or ""):
+            warnings.warn(
+                "This site address starts with http://, so your password is sent unprotected. Use https://.",
+                stacklevel=2,
+            )
         self.auth = (username, password)
+        self.timeout = timeout
+        self.raise_errors = raise_errors
         self.plain_permalinks = self._authenticate()
         # Initialize modules
-        args = (self.base_url, self.auth, self.plain_permalinks)
+        args = (self.base_url, self.auth, self.plain_permalinks, timeout, raise_errors)
         self.page = Page(*args)
         self.post = Post(*args)
         self.media = Media(*args)
         self.category = Category(*args)
         self.user = User(*args)
         self.comment = Comment(*args)
+        for name, part in PARTS.items():
+            setattr(self, name, part(*args))
+
+    def content(self, rest_base, namespace="wp/v2"):
+        """A custom post type, with the same functions as wp.block.
+
+        rest_base and rest_namespace are in wp.post_type.fetch_all().
+        """
+        part = Content(self.base_url, self.auth, self.plain_permalinks, self.timeout, self.raise_errors)
+        part.path = f"/wp-json/{part._id(namespace, True)}/{part._id(rest_base)}"
+        return part
+
+    def request(self, method, endpoint, params=None, data=None):
+        """Calls any other endpoint of the site, such as /wc/v3/products of a plugin."""
+        if "?" in endpoint:
+            raise ValueError("Pass what comes after the ? as params")
+        endpoint = "/" + endpoint.lstrip("/")
+        if not endpoint.startswith("/wp-json/"):
+            endpoint = f"/wp-json{endpoint}"
+        return self.page._make_request(method.upper(), endpoint, params=params, data=data)
 
     def _authenticate(self):
         """Checks the login. Returns True if the site needs index.php?rest_route= URLs."""
         tried = []
         for plain_permalinks in (False, True):
             url = _build_url(self.base_url, "/wp-json/wp/v2/users/me", plain_permalinks)
-            response = requests.get(url, auth=self.auth)
+            try:
+                response = requests.get(url, auth=self.auth, timeout=self.timeout)
+            except requests.RequestException as e:
+                raise SiteUnreachableError(
+                    f"{self.base_url} did not answer: {type(e).__name__}"
+                ) from e
             try:
                 body = response.json()
             except ValueError:
                 body = None
-            if isinstance(body, dict) and response.status_code == 200 and "id" in body:
+            moved_to = self._follow_move(url, response)
+            if isinstance(body, dict) and response.status_code == 200 and "id" in body and not moved_to:
                 return plain_permalinks
-            if isinstance(body, dict) and "code" in body:
-                raise AuthenticationError(self._login_error(response.status_code, body))
+            if isinstance(body, dict) and ("code" in body or moved_to):
+                if moved_to:
+                    message = (
+                        f"Authentication failed: the site redirects to {moved_to}, and your login is not "
+                        "sent to another address. Use that address as site_url"
+                    )
+                else:
+                    message = self._login_error(response.status_code, body)
+                raise AuthenticationError(message, response.status_code, body.get("code"), response)
             # Not an answer from WordPress's REST API, e.g. the web server's own 404 page
             tried.append(f"{url} (HTTP {response.status_code})")
         raise APINotFoundError(
             "WordPress REST API not found. Check that site_url is the address of your "
             "WordPress site and that nothing is blocking its REST API. Tried: " + ", ".join(tried)
         )
+
+    def _follow_move(self, url, response):
+        """Uses the new address when the same site redirects, for example to https.
+
+        Otherwise every create or update would be redirected and get lost. Returns
+        the address if the site redirects to somewhere else.
+        """
+        ending = url[len(self.base_url):]
+        if not response.history or not response.url.endswith(ending):
+            return None
+        new = response.url[: -len(ending)]
+        if requests.Session().should_strip_auth(self.base_url, new):  # requests did not send the login along
+            return new
+        self.base_url = new
+        return None
 
     @staticmethod
     def _login_error(status_code, body):
